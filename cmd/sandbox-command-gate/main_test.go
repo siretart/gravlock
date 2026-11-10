@@ -106,3 +106,37 @@ func TestProcessInputFileTools(t *testing.T) {
 	}
 }
 
+func TestProcessInputCommandASTBypasses(t *testing.T) {
+	bypasses := []string{
+		`{"toolCall": {"name": "run_command", "args": {"CommandLine": "< .env"}}}`,
+		`{"toolCall": {"name": "run_command", "args": {"CommandLine": "dd if=.env of=out.txt"}}}`,
+		`{"toolCall": {"name": "run_command", "args": {"CommandLine": "base64 .env"}}}`,
+		`{"toolCall": {"name": "run_command", "args": {"CommandLine": "python3 -c \"print(open('.env').read())\""}}}`,
+		`{"toolCall": {"name": "run_command", "args": {"CommandLine": "cat /proc/self/environ"}}}`,
+		`{"toolCall": {"name": "run_command", "args": {"CommandLine": "printf '%s\n' \"$SECRET_KEY\""}}}`,
+	}
+
+	for _, tc := range bypasses {
+		output := processInput(strings.NewReader(tc))
+		if output.Decision != "deny" {
+			t.Fatalf("expected AST inspection to catch bypass: %s, got: %s", tc, output.Decision)
+		}
+	}
+}
+
+func TestProcessInputCommandRegexFallbackOnSyntaxError(t *testing.T) {
+	// Shell code that triggers syntax error in parser but matches regex patterns
+	syntaxErrorInputs := []string{
+		`{"toolCall": {"name": "run_command", "args": {"CommandLine": "cat .env (((("}}}`,
+		`{"toolCall": {"name": "run_command", "args": {"CommandLine": "printenv (((("}}}`,
+		`{"toolCall": {"name": "run_command", "args": {"CommandLine": "echo $MY_SECRET_KEY (((("}}}`,
+	}
+
+	for _, tc := range syntaxErrorInputs {
+		output := processInput(strings.NewReader(tc))
+		if output.Decision != "deny" {
+			t.Fatalf("expected regex fallback to block syntax error command: %s, got: %s", tc, output.Decision)
+		}
+	}
+}
+

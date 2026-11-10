@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // PreToolUseInput models the incoming lifecycle payload from Antigravity CLI.
@@ -37,14 +39,24 @@ type PreToolUseOutput struct {
 }
 
 var (
-	// Matches raw environment dump commands
+	// Matches raw environment dump commands (fallback for non-POSIX syntax)
 	rawEnvRegex = regexp.MustCompile(`(?i)(?:^|[|;&` + "`" + `]\s*)(?:/usr/bin/|/bin/)?(?:printenv|env\s*$|env\s*\|\s*|export\s+-p|declare\s+-p|compgen\s+-v)`)
 
-	// Matches attempts to read or inspect secrets / .env files
+	// Matches attempts to read or inspect secrets / .env files (fallback for non-POSIX syntax)
 	secretFileRegex = regexp.MustCompile(`(?i)(?:cat|less|more|head|tail|grep|awk|sed|source|\.)\s+[^|;&` + "`" + `]*(\.env(?:\.[a-zA-Z0-9_-]+)*|credentials(?:\.json|\.yaml|\.xml)?|id_rsa|id_ed25519|\.pem|\.key)`)
 
-	// Matches direct echoes of secret environment variables (with or without shell braces)
+	// Matches direct echoes of secret environment variables (fallback for non-POSIX syntax)
 	secretVarRegex = regexp.MustCompile(`(?i)\becho\s+.*(?:\$\{?[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|AUTH|CREDENTIAL|PRIVATE)[A-Z0-9_]*\}?)`)
+
+	sensitiveVarKeywords = []string{
+		"KEY",
+		"TOKEN",
+		"SECRET",
+		"PASSWORD",
+		"AUTH",
+		"CREDENTIAL",
+		"PRIVATE",
+	}
 )
 
 func main() {
@@ -126,6 +138,7 @@ func extractPath(args map[string]interface{}) string {
 
 func isSensitivePath(p string) bool {
 	p = strings.TrimSpace(p)
+	p = strings.Trim(p, `"'`)
 	if p == "" {
 		return false
 	}
@@ -156,6 +169,99 @@ func isSensitivePath(p string) bool {
 	return false
 }
 
+func isProcfsEnviron(p string) bool {
+	clean := filepath.Clean(filepath.ToSlash(strings.TrimSpace(p)))
+	cleanLower := strings.ToLower(clean)
+	if strings.HasSuffix(cleanLower, "/environ") || cleanLower == "environ" {
+		if strings.Contains(cleanLower, "proc/") || strings.HasPrefix(cleanLower, "/proc") {
+			return true
+		}
+	}
+	return false
+}
+
+func isSensitiveTarget(target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return false
+	}
+	return isSensitivePath(target) || isProcfsEnviron(target)
+}
+
+func isSensitiveArg(arg string) bool {
+	arg = strings.TrimSpace(arg)
+	if isSensitivePath(arg) || isProcfsEnviron(arg) {
+		return true
+	}
+	if strings.Contains(arg, "=") {
+		parts := strings.SplitN(arg, "=", 2)
+		val := strings.Trim(parts[1], `"'`)
+		if isSensitivePath(val) || isProcfsEnviron(val) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsSensitiveScriptPattern(script string) bool {
+	lower := strings.ToLower(script)
+	if strings.Contains(lower, ".env") {
+		return true
+	}
+	if strings.Contains(lower, "id_rsa") || strings.Contains(lower, "id_ed25519") {
+		return true
+	}
+	if strings.Contains(lower, "credentials") {
+		return true
+	}
+	if strings.Contains(lower, "proc/") && strings.Contains(lower, "environ") {
+		return true
+	}
+	if strings.Contains(lower, "open(") {
+		return true
+	}
+	if strings.Contains(lower, ".pem") || strings.Contains(lower, ".key") {
+		return true
+	}
+	return false
+}
+
+func isSensitiveVarName(name string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(name))
+	if upper == "" {
+		return false
+	}
+	for _, kw := range sensitiveVarKeywords {
+		if strings.Contains(upper, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isEnvDump(args []string) bool {
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		if strings.Contains(arg, "=") {
+			continue
+		}
+		// Found a command name, not a pure env dump
+		return false
+	}
+	return true
+}
+
+func hasArg(args []string, target string) bool {
+	for _, a := range args {
+		if a == target {
+			return true
+		}
+	}
+	return false
+}
+
 func extractCommandLine(args map[string]interface{}) string {
 	if args == nil {
 		return ""
@@ -171,9 +277,192 @@ func extractCommandLine(args map[string]interface{}) string {
 	return ""
 }
 
+func extractWordText(w *syntax.Word) string {
+	if w == nil {
+		return ""
+	}
+	var sb strings.Builder
+	for _, part := range w.Parts {
+		appendWordPart(&sb, part)
+	}
+	return sb.String()
+}
+
+func appendWordPart(sb *strings.Builder, part syntax.WordPart) {
+	switch p := part.(type) {
+	case *syntax.Lit:
+		sb.WriteString(p.Value)
+	case *syntax.SglQuoted:
+		sb.WriteString(p.Value)
+	case *syntax.DblQuoted:
+		for _, inner := range p.Parts {
+			appendWordPart(sb, inner)
+		}
+	case *syntax.ParamExp:
+		if p.Param != nil {
+			sb.WriteString(p.Param.Value)
+		}
+	}
+}
+
 func evaluateCommand(cmd string) (bool, string) {
 	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return false, ""
+	}
 
+	parser := syntax.NewParser()
+	syntaxFile, err := parser.Parse(strings.NewReader(trimmed), "")
+	if err != nil {
+		// Fallback to regex evaluation when AST parsing encounters non-POSIX / invalid syntax
+		return evaluateCommandRegexFallback(trimmed)
+	}
+
+	var violation bool
+	var violationReason string
+
+	syntax.Walk(syntaxFile, func(node syntax.Node) bool {
+		if node == nil || violation {
+			return false
+		}
+
+		switch n := node.(type) {
+		case *syntax.Redirect:
+			target := extractWordText(n.Word)
+			if isSensitiveTarget(target) {
+				violation = true
+				violationReason = fmt.Sprintf("Redirection targeting sensitive file '%s' is blocked.", target)
+				return false
+			}
+
+		case *syntax.ParamExp:
+			var varName string
+			if n.Param != nil {
+				varName = n.Param.Value
+			}
+			if isSensitiveVarName(varName) {
+				violation = true
+				violationReason = fmt.Sprintf("Expansion of sensitive variable '%s' is blocked.", varName)
+				return false
+			}
+
+		case *syntax.DeclClause:
+			variant := ""
+			if n.Variant != nil {
+				variant = n.Variant.Value
+			}
+			if variant == "export" {
+				if len(n.Args) == 0 {
+					violation = true
+					violationReason = "Exfiltration of global environment table (export) is blocked."
+					return false
+				}
+				for _, assign := range n.Args {
+					if assign.Naked && assign.Value != nil {
+						if extractWordText(assign.Value) == "-p" {
+							violation = true
+							violationReason = "Exfiltration of global environment table (export -p) is blocked."
+							return false
+						}
+					}
+				}
+			} else if variant == "declare" || variant == "typeset" {
+				for _, assign := range n.Args {
+					if assign.Naked && assign.Value != nil {
+						if extractWordText(assign.Value) == "-p" {
+							violation = true
+							violationReason = fmt.Sprintf("Exfiltration of global environment table (%s -p) is blocked.", variant)
+							return false
+						}
+					}
+				}
+			}
+
+		case *syntax.CallExpr:
+			if len(n.Args) == 0 {
+				return true
+			}
+			cmdName := extractWordText(n.Args[0])
+			baseCmd := filepath.Base(cmdName)
+
+			var args []string
+			for _, argWord := range n.Args[1:] {
+				args = append(args, extractWordText(argWord))
+			}
+
+			// Environment table dumps
+			switch baseCmd {
+			case "printenv":
+				violation = true
+				violationReason = "Exfiltration of global environment table (printenv) is blocked."
+				return false
+			case "env":
+				if isEnvDump(args) {
+					violation = true
+					violationReason = "Exfiltration of global environment table (env) is blocked."
+					return false
+				}
+			case "export":
+				if len(args) == 0 || hasArg(args, "-p") {
+					violation = true
+					violationReason = "Exfiltration of global environment table (export) is blocked."
+					return false
+				}
+			case "declare", "typeset":
+				if hasArg(args, "-p") {
+					violation = true
+					violationReason = fmt.Sprintf("Exfiltration of global environment table (%s -p) is blocked.", baseCmd)
+					return false
+				}
+			case "compgen":
+				if hasArg(args, "-v") || hasArg(args, "-e") {
+					violation = true
+					violationReason = "Exfiltration of environment/variable names (compgen) is blocked."
+					return false
+				}
+			}
+
+			// Inspect arguments
+			for i := 0; i < len(args); i++ {
+				arg := args[i]
+				if isSensitiveArg(arg) {
+					violation = true
+					violationReason = fmt.Sprintf("Access to sensitive path or procfs in argument '%s' is blocked.", arg)
+					return false
+				}
+
+				// Script flags (-c, -e) containing sensitive targets or open(
+				if arg == "-c" || arg == "-e" {
+					if i+1 < len(args) {
+						script := args[i+1]
+						if containsSensitiveScriptPattern(script) {
+							violation = true
+							violationReason = fmt.Sprintf("Execution of script accessing sensitive targets via flag '%s' is blocked.", arg)
+							return false
+						}
+					}
+				} else if (strings.HasPrefix(arg, "-c") && len(arg) > 2) || (strings.HasPrefix(arg, "-e") && len(arg) > 2) {
+					script := arg[2:]
+					if containsSensitiveScriptPattern(script) {
+						violation = true
+						violationReason = fmt.Sprintf("Execution of script accessing sensitive targets via flag '%s' is blocked.", arg[:2])
+						return false
+					}
+				}
+			}
+		}
+
+		return true
+	})
+
+	if violation {
+		return true, violationReason
+	}
+
+	return false, ""
+}
+
+func evaluateCommandRegexFallback(trimmed string) (bool, string) {
 	// Check 1: Raw environment table dump
 	if rawEnvRegex.MatchString(trimmed) {
 		return true, "Exfiltration of global environment table (e.g. printenv/env/export) is blocked."

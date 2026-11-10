@@ -2,7 +2,10 @@ module gravlock
 
 go 1.26.0
 
-require github.com/betterleaks/betterleaks/v2 v2.0.0-rc.7
+require (
+	github.com/betterleaks/betterleaks/v2 v2.0.0-rc.7
+	mvdan.cc/sh/v3 v3.14.1
+)
 
 require (
 	dario.cat/mergo v1.0.1 // indirect
