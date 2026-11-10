@@ -58,6 +58,7 @@ A perfect partner for GravLock is **`flar` ([Fast Light Agent Restrictor](https:
 | **You paste an API key in chat** | ✅ **Blocked** (DLP scans prompt) | ❌ Sent to LLM (cannot see chat) | ✅ **Blocked** (DLP protection) |
 | **Tool output contains a private certificate** | ✅ **Blocked** (scans nested history) | ❌ Sent to LLM | ✅ **Blocked** (DLP protection) |
 | **Agent runs `cat ~/.ssh/id_rsa`** | ⚠️ Partial (catches common patterns) | ✅ **Blocked** (file is invisible) | ✅ **Blocked** (Double protection) |
+| **Agent reads in-repo `.env` or credentials** | ✅ **Blocked** (AST / tool gate) | ⚠️ Accessible (inside workspace) | ✅ **Blocked** (VFS Masking via `flar-mask.sh` + Gate) |
 | **Agent runs `python3 -c "open('~/.ssh/id_rsa')"`** | ❌ Bypassed (regex doesn't see python) | ✅ **Blocked** (kernel denies access) | ✅ **Blocked** (Kernel boundary) |
 | **Agent tries to send data over the network (`curl`)** | ❌ Not inspected | ✅ **Blocked** (network isolated) | ✅ **Blocked** (Network sandbox) |
 | **Agent experience when blocked** | ⚠️ Might prompt agent to try workarounds | ❌ Generic `Permission Denied` error | ✅ **Clear steer hints + Hard OS boundary** |
@@ -84,3 +85,47 @@ GravLock's `sandbox-command-gate` intercepts shell commands and automatically re
 For maximum speed, `flar` can run the Betterleaks scanner as a resident background service communicating over a local Unix domain socket (`/tmp/gravlock.sock`):
 - Eliminates process cold-start overhead completely (<1ms scan time).
 - Centralizes memory and rule caches across multiple concurrent agent tasks.
+
+---
+
+## 5. In-Workspace Secret Masking (`flar-mask.sh`)
+
+While `flar` isolates the host filesystem by hiding `~/.ssh` or `~/.aws`, in-repository secrets—such as `.env`, `credentials.json`, private keys (`*.key`, `*.pem`), or service account tokens placed directly inside the project directory—would normally remain visible to an agent confined to the workspace.
+
+To solve this without modifying or deleting host files, GravLock provides **`scripts/flar-mask.sh`** to implement kernel VFS-level in-workspace secret masking.
+
+### Architecture: How `--ro-bind /dev/null` Works
+
+Linux mount namespaces allow mounting files or pseudo-devices over existing filesystem nodes. When Bubblewrap bind-mounts `/dev/null` read-only over a sensitive file inside the container:
+- **Zero-Byte Empty Read:** Any process inside the container attempting to open and read `.env` immediately receives an EOF (0 bytes read), exactly as if reading `/dev/null`.
+- **Read-Only Protection:** Container processes cannot write to the masked file or use it as a scratch pad.
+- **Host Integrity Untouched:** On the host machine, the file remains completely untouched with its original contents and permissions preserved.
+- **Zero Tool Distortion:** The file continues to exist in directory listings (e.g., `ls` or file trees), preventing build tools or linters from crashing due to missing files.
+
+### Usage Examples
+
+#### 1. Launching Antigravity CLI under `flar` with Secret Masking
+```bash
+./scripts/flar-mask.sh /path/to/project flar -m agy
+```
+`flar-mask.sh` automatically scans `/path/to/project` for sensitive patterns (`.env`, `.env.*`, `*credentials*.json`, `*credentials*.yaml`, `id_rsa*`, `id_ed25519*`, `*.pem`, `*.key`) and passes `-ro-bind /dev/null:<path>` to `flar`.
+
+#### 2. Using Raw Bubblewrap (`bwrap`)
+```bash
+./scripts/flar-mask.sh /path/to/project bwrap \
+    --ro-bind / / \
+    --dev /dev \
+    --bind /path/to/project /path/to/project \
+    -- /bin/bash
+```
+The wrapper injects `--ro-bind /dev/null <path>` arguments immediately before the inner command (`-- /bin/bash`), ensuring the masks overlay the bind-mounted workspace.
+
+#### 3. Generating Flags for Custom Wrappers
+```bash
+# Print space-separated flags for evaluation
+FLAGS=$(./scripts/flar-mask.sh /path/to/project --flags)
+
+# Or map to an alternate sandbox mount destination (e.g., /sandbox):
+SANDBOX_FLAGS=$(./scripts/flar-mask.sh /path/to/project --sandbox-dir /sandbox --flags)
+```
+

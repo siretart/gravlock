@@ -26,6 +26,8 @@ test:
 	@echo '{"toolCall":{"name":"run_command","args":{"CommandLine":"ls -la"}}}' | go run ./cmd/sandbox-command-gate | jq -e '.decision == "allow"' >/dev/null
 	@echo "Testing Command Gate block input..."
 	@echo '{"toolCall":{"name":"run_command","args":{"CommandLine":"cat .env"}}}' | go run ./cmd/sandbox-command-gate | jq -e '.decision == "deny"' >/dev/null
+	@echo "Testing Workspace Secret Masking under flar / bwrap..."
+	@bash tests/test_flar_mask.sh
 	@echo "All tests passed."
 
 clean:
