@@ -54,3 +54,55 @@ func TestSteerHintMuffled(t *testing.T) {
 		t.Fatalf("expected generic security policy steer hint, got: %s", output.Reason)
 	}
 }
+
+func TestProcessInputFileTools(t *testing.T) {
+	testCases := []struct {
+		name     string
+		input    string
+		wantDeny bool
+	}{
+		{
+			name:     "read_file targeting .env",
+			input:    `{"toolCall": {"name": "read_file", "args": {"Path": "/path/to/project/.env"}}}`,
+			wantDeny: true,
+		},
+		{
+			name:     "read_file targeting relative .env",
+			input:    `{"toolCall": {"name": "read_file", "args": {"Path": ".env"}}}`,
+			wantDeny: true,
+		},
+		{
+			name:     "read_file targeting id_rsa",
+			input:    `{"toolCall": {"name": "read_file", "args": {"Path": "/home/user/.ssh/id_rsa"}}}`,
+			wantDeny: true,
+		},
+		{
+			name:     "read_file targeting ~/.ssh/id_rsa",
+			input:    `{"toolCall": {"name": "read_file", "args": {"Path": "~/.ssh/id_rsa"}}}`,
+			wantDeny: true,
+		},
+		{
+			name:     "edit_file targeting credentials.json",
+			input:    `{"toolCall": {"name": "edit_file", "args": {"Path": "credentials.json", "Replacement": "..."}}}`,
+			wantDeny: true,
+		},
+		{
+			name:     "read_file targeting main.go",
+			input:    `{"toolCall": {"name": "read_file", "args": {"Path": "main.go"}}}`,
+			wantDeny: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			output := processInput(strings.NewReader(tc.input))
+			if tc.wantDeny && output.Decision != "deny" {
+				t.Fatalf("expected deny for %s, got %q", tc.name, output.Decision)
+			}
+			if !tc.wantDeny && output.Decision != "allow" {
+				t.Fatalf("expected allow for %s, got %q", tc.name, output.Decision)
+			}
+		})
+	}
+}
+

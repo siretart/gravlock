@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -72,33 +73,87 @@ func processInput(r io.Reader) PreToolUseOutput {
 		return failClosed(fmt.Sprintf("Malformed JSON payload: %v", err))
 	}
 
-	// If the intercepted tool is not run_command, allow execution
-	if input.ToolCall.Name != "run_command" {
-		return allowPassThrough()
-	}
+	switch input.ToolCall.Name {
+	case "run_command":
+		// Extract command string from toolCall.args
+		command := extractCommandLine(input.ToolCall.Args)
+		if strings.TrimSpace(command) == "" {
+			return allowPassThrough()
+		}
 
-	// Extract command string from toolCall.args
-	command := extractCommandLine(input.ToolCall.Args)
-	if strings.TrimSpace(command) == "" {
-		return allowPassThrough()
-	}
-
-	// Evaluate command against security policies
-	if violation, _ := evaluateCommand(command); violation {
-		steerHint := "[SECURITY INTERCEPT - COMMAND GATE] Command execution blocked by security policy.\n\n" +
-			"STEER HINT FOR AGENT:\n" +
-			"Dumping process environments, printing secret variables, or reading restricted configuration files " +
-			"into the shell transcript is strictly prohibited by security policy to prevent credential exfiltration.\n" +
-			"Please retrieve required parameters natively via the project's designated configuration mechanisms, " +
-			"or ask the user to configure necessary parameters directly."
-
-		return PreToolUseOutput{
-			Decision: "deny",
-			Reason:   steerHint,
+		// Evaluate command against security policies
+		if violation, _ := evaluateCommand(command); violation {
+			return denyWithSteerHint()
+		}
+	case "read_file", "edit_file":
+		path := extractPath(input.ToolCall.Args)
+		if isSensitivePath(path) {
+			return denyWithSteerHint()
 		}
 	}
 
 	return allowPassThrough()
+}
+
+func denyWithSteerHint() PreToolUseOutput {
+	steerHint := "[SECURITY INTERCEPT - COMMAND GATE] Command execution blocked by security policy.\n\n" +
+		"STEER HINT FOR AGENT:\n" +
+		"Dumping process environments, printing secret variables, or reading restricted configuration files " +
+		"into the shell transcript is strictly prohibited by security policy to prevent credential exfiltration.\n" +
+		"Please retrieve required parameters natively via the project's designated configuration mechanisms, " +
+		"or ask the user to configure necessary parameters directly."
+
+	return PreToolUseOutput{
+		Decision: "deny",
+		Reason:   steerHint,
+	}
+}
+
+func extractPath(args map[string]interface{}) string {
+	if args == nil {
+		return ""
+	}
+
+	for _, key := range []string{"Path", "path", "file", "filepath", "file_path", "target"} {
+		if val, ok := args[key]; ok {
+			if s, ok := val.(string); ok {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func isSensitivePath(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return false
+	}
+	clean := filepath.Clean(filepath.ToSlash(p))
+	base := filepath.Base(clean)
+	baseLower := strings.ToLower(base)
+	cleanLower := strings.ToLower(clean)
+
+	if baseLower == ".env" || strings.HasPrefix(baseLower, ".env.") {
+		return true
+	}
+	if strings.Contains(baseLower, "credentials") {
+		return true
+	}
+	if strings.HasPrefix(baseLower, "id_rsa") || strings.HasPrefix(baseLower, "id_ed25519") {
+		return true
+	}
+	if strings.HasSuffix(baseLower, ".pem") || strings.HasSuffix(baseLower, ".key") {
+		return true
+	}
+
+	parts := strings.Split(cleanLower, "/")
+	for _, part := range parts {
+		if part == ".env" || strings.HasPrefix(part, ".env.") {
+			return true
+		}
+	}
+	return false
 }
 
 func extractCommandLine(args map[string]interface{}) string {
