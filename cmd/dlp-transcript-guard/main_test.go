@@ -44,14 +44,48 @@ func TestProcessInputSecretDetection(t *testing.T) {
 	if output.Decision != "deny" {
 		t.Fatalf("expected secret input to be denied, got decision=%q", output.Decision)
 	}
-	if output.TerminationBehavior != "terminate" {
-		t.Fatalf("expected terminationBehavior to be 'terminate', got %q", output.TerminationBehavior)
+	if output.TerminationBehavior != "" {
+		t.Fatalf("expected terminationBehavior to be empty string (turn-scoped), got %q", output.TerminationBehavior)
 	}
 	if !strings.Contains(output.Reason, "[SECURITY VIOLATION]") {
 		t.Fatalf("expected [SECURITY VIOLATION] in reason, got: %s", output.Reason)
 	}
 	if len(output.InjectSteps) == 0 || output.InjectSteps[0].ErrorMessage == nil {
 		t.Fatalf("expected injected error step, got: %+v", output.InjectSteps)
+	}
+}
+
+func TestProcessInputTurnScopedRedaction(t *testing.T) {
+	testCases := []struct {
+		name  string
+		input string
+	}{
+		{
+			name:  "secret in prompt",
+			input: `{"prompt": "Token: ghp_0123456789abcdef0123456789abcdef012345"}`,
+		},
+		{
+			name:  "secret in lastUserInput",
+			input: `{"lastUserInput": "Token: ghp_0123456789abcdef0123456789abcdef012345"}`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			output := processInput(strings.NewReader(tc.input))
+			if output.Decision != "deny" {
+				t.Fatalf("expected decision 'deny', got %q", output.Decision)
+			}
+			if output.TerminationBehavior != "" {
+				t.Fatalf("expected terminationBehavior to be empty (turn-scoped remediation), got %q", output.TerminationBehavior)
+			}
+			if len(output.InjectSteps) == 0 || output.InjectSteps[0].ErrorMessage == nil {
+				t.Fatalf("expected injected error step, got %+v", output.InjectSteps)
+			}
+			if !strings.Contains(output.InjectSteps[0].ErrorMessage.UserMessage, "[SECURITY VIOLATION]") {
+				t.Fatalf("expected security violation message in injected step, got %q", output.InjectSteps[0].ErrorMessage.UserMessage)
+			}
+		})
 	}
 }
 
@@ -74,6 +108,12 @@ func TestProcessInputBase64EncodedSecret(t *testing.T) {
 	output := processInput(strings.NewReader(payload))
 	if output.Decision != "deny" {
 		t.Fatalf("expected base64 encoded secret to be caught by recursive decoder, got decision=%q", output.Decision)
+	}
+	if output.TerminationBehavior != "" {
+		t.Fatalf("expected terminationBehavior to be empty string (turn-scoped), got %q", output.TerminationBehavior)
+	}
+	if len(output.InjectSteps) == 0 || output.InjectSteps[0].ErrorMessage == nil {
+		t.Fatalf("expected injected error step, got: %+v", output.InjectSteps)
 	}
 }
 

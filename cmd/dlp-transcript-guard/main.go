@@ -122,7 +122,7 @@ func processInput(r io.Reader) PreInvocationOutput {
 		return PreInvocationOutput{
 			Decision:            "deny",
 			Reason:              violationMsg,
-			TerminationBehavior: "terminate",
+			TerminationBehavior: "",
 			InjectSteps: []HookInjectedStep{
 				{
 					ErrorMessage: &HookErrorMessage{
