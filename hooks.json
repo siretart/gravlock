@@ -1,0 +1,25 @@
+{
+  "dlp-transcript-guard": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "~/.local/bin/dlp-transcript-guard",
+        "timeout": 10
+      }
+    ]
+  },
+  "sandbox-command-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/sandbox-command-gate",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
