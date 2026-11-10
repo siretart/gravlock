@@ -38,11 +38,9 @@ type HookInjectedStep struct {
 	ErrorMessage *HookErrorMessage `json:"errorMessage,omitempty"`
 }
 
-// PreInvocationOutput models the hybrid response payload compatible with both
-// generic action/message parsers and Antigravity's ProtoJSON lifecycle engine.
+// PreInvocationOutput models the response payload compatible with Antigravity's
+// ProtoJSON lifecycle engine.
 type PreInvocationOutput struct {
-	Action              string             `json:"action"`
-	Message             string             `json:"message,omitempty"`
 	Decision            string             `json:"decision"`
 	Reason              string             `json:"reason,omitempty"`
 	TerminationBehavior string             `json:"terminationBehavior,omitempty"`
@@ -62,8 +60,8 @@ func getScanner() (*scan.Scanner, error) {
 			initScannerErr = fmt.Errorf("failed to load default betterleaks config: %w", err)
 			return
 		}
-		// Construct offline scanner with precompiled regexes and recursive decoding for maximum speed and recall
-		s, err := scan.New(cfg, scan.WithPrecompile(), scan.WithMaxDecodeDepth(3))
+		// Construct offline scanner with precompiled regexes and bounded recursive decoding
+		s, err := scan.New(cfg, scan.WithPrecompile(), scan.WithMaxDecodeDepth(1))
 		if err != nil {
 			initScannerErr = fmt.Errorf("failed to initialize scanner: %w", err)
 			return
@@ -78,7 +76,7 @@ func main() {
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(output); err != nil {
-		fmt.Printf(`{"action":"deny","decision":"deny","message":"Failed to encode response: %v","terminationBehavior":"terminate"}`+"\n", err)
+		fmt.Printf(`{"decision":"deny","reason":"Failed to encode response: %v","terminationBehavior":"terminate"}`+"\n", err)
 		os.Exit(1)
 	}
 }
@@ -122,8 +120,6 @@ func processInput(r io.Reader) PreInvocationOutput {
 	if leakDetected {
 		violationMsg := fmt.Sprintf("[SECURITY VIOLATION] High-entropy token, secret, or credential detected in input context.\n\n--- Betterleaks Diagnostic Log ---\n%s", logOutput)
 		return PreInvocationOutput{
-			Action:              "deny",
-			Message:             violationMsg,
 			Decision:            "deny",
 			Reason:              violationMsg,
 			TerminationBehavior: "terminate",
@@ -139,6 +135,9 @@ func processInput(r io.Reader) PreInvocationOutput {
 
 	return allowPassThrough()
 }
+
+// maxScanTextBytes limits total text passed to Betterleaks to 1MB to prevent DoS
+const maxScanTextBytes = 1 * 1024 * 1024
 
 func extractText(input *PreInvocationInput) string {
 	var sb strings.Builder
@@ -156,19 +155,59 @@ func extractText(input *PreInvocationInput) string {
 		sb.WriteString("\n")
 	}
 
-	// If primary fields were empty, check raw map for alternative shapes
-	if sb.Len() == 0 && input.RawPayload != nil {
-		for _, key := range []string{"content", "text", "query", "user_input", "transcript"} {
-			if val, ok := input.RawPayload[key]; ok {
-				if s, ok := val.(string); ok && s != "" {
-					sb.WriteString(s)
-					sb.WriteString("\n")
-				}
+	// If transcriptPath is provided on disk, read up to maxScanTextBytes
+	if input.TranscriptPath != "" {
+		if data, err := os.ReadFile(input.TranscriptPath); err == nil {
+			if len(data) > maxScanTextBytes {
+				sb.Write(data[len(data)-maxScanTextBytes:]) // Inspect recent window
+			} else {
+				sb.Write(data)
 			}
+			sb.WriteString("\n")
 		}
 	}
 
-	return sb.String()
+	// Recursively collect strings from raw payload (e.g. messages, parts, toolResults)
+	if input.RawPayload != nil {
+		collectStringsFromJSON(input.RawPayload, &sb, maxScanTextBytes)
+	}
+
+	result := sb.String()
+	if len(result) > maxScanTextBytes {
+		return result[:maxScanTextBytes]
+	}
+	return result
+}
+
+func collectStringsFromJSON(v interface{}, sb *strings.Builder, maxBytes int) {
+	if sb.Len() >= maxBytes {
+		return
+	}
+	switch val := v.(type) {
+	case string:
+		if strings.TrimSpace(val) != "" {
+			sb.WriteString(val)
+			sb.WriteString("\n")
+		}
+	case []interface{}:
+		for _, item := range val {
+			collectStringsFromJSON(item, sb, maxBytes)
+			if sb.Len() >= maxBytes {
+				break
+			}
+		}
+	case map[string]interface{}:
+		for k, item := range val {
+			// Skip internal metadata fields already extracted or irrelevant
+			if k == "conversationId" || k == "modelName" || k == "workspacePaths" || k == "artifactDirectoryPath" {
+				continue
+			}
+			collectStringsFromJSON(item, sb, maxBytes)
+			if sb.Len() >= maxBytes {
+				break
+			}
+		}
+	}
 }
 
 func runScan(text string) (leakDetected bool, diagnosticLog string, scanErr error) {
@@ -203,7 +242,6 @@ func runScan(text string) (leakDetected bool, diagnosticLog string, scanErr erro
 
 func allowPassThrough() PreInvocationOutput {
 	return PreInvocationOutput{
-		Action:              "allow",
 		Decision:            "allow",
 		TerminationBehavior: "",
 		InjectSteps:         []HookInjectedStep{},
@@ -213,8 +251,6 @@ func allowPassThrough() PreInvocationOutput {
 func failClosed(errMsg string) PreInvocationOutput {
 	msg := fmt.Sprintf("[SECURITY GATE FAULT] Fail-closed: %s", errMsg)
 	return PreInvocationOutput{
-		Action:              "deny",
-		Message:             msg,
 		Decision:            "deny",
 		Reason:              msg,
 		TerminationBehavior: "terminate",

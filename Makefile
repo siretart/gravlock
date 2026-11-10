@@ -19,9 +19,9 @@ install: build
 test:
 	go test ./...
 	@echo "Testing DLP clean input..."
-	@echo '{"prompt":"hello world"}' | go run ./cmd/dlp-transcript-guard | grep -q '"action": "allow"'
+	@echo '{"prompt":"hello world"}' | go run ./cmd/dlp-transcript-guard | grep -q '"decision": "allow"'
 	@echo "Testing Command Gate clean input..."
-	@echo '{"toolCall":{"name":"run_command","args":{"CommandLine":"ls -la"}}}' | go run ./cmd/sandbox-command-gate | grep -q '"action": "allow"'
+	@echo '{"toolCall":{"name":"run_command","args":{"CommandLine":"ls -la"}}}' | go run ./cmd/sandbox-command-gate | grep -q '"decision": "allow"'
 	@echo "All tests passed."
 
 clean:

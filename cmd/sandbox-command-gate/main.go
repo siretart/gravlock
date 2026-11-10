@@ -27,12 +27,9 @@ type ToolCall struct {
 	Args map[string]interface{} `json:"args"`
 }
 
-// PreToolUseOutput models the hybrid response payload for both
-// generic action/message consumers and Antigravity's ProtoJSON engine.
+// PreToolUseOutput models the response payload for Antigravity's ProtoJSON engine.
 type PreToolUseOutput struct {
-	Action              string            `json:"action"`
 	Decision            string            `json:"decision"`
-	Message             string            `json:"message,omitempty"`
 	Reason              string            `json:"reason,omitempty"`
 	PermissionOverrides []string          `json:"permissionOverrides,omitempty"`
 	Overwrite           map[string]string `json:"overwrite,omitempty"`
@@ -45,8 +42,8 @@ var (
 	// Matches attempts to read or inspect secrets / .env files
 	secretFileRegex = regexp.MustCompile(`(?i)(?:cat|less|more|head|tail|grep|awk|sed|source|\.)\s+[^|;&` + "`" + `]*(\.env(?:\.[a-zA-Z0-9_-]+)*|credentials(?:\.json|\.yaml|\.xml)?|id_rsa|id_ed25519|\.pem|\.key)`)
 
-	// Matches direct echoes of secret environment variables
-	secretVarRegex = regexp.MustCompile(`(?i)\becho\s+.*(?:\$[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|AUTH|CREDENTIAL|PRIVATE)[A-Z0-9_]*)`)
+	// Matches direct echoes of secret environment variables (with or without shell braces)
+	secretVarRegex = regexp.MustCompile(`(?i)\becho\s+.*(?:\$\{?[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|AUTH|CREDENTIAL|PRIVATE)[A-Z0-9_]*\}?)`)
 )
 
 func main() {
@@ -54,7 +51,7 @@ func main() {
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(output); err != nil {
-		fmt.Printf(`{"action":"deny","decision":"deny","message":"Failed to encode response: %v"}`+"\n", err)
+		fmt.Printf(`{"decision":"deny","reason":"Failed to encode response: %v"}`+"\n", err)
 		os.Exit(1)
 	}
 }
@@ -100,9 +97,7 @@ func processInput(r io.Reader) PreToolUseOutput {
 		)
 
 		return PreToolUseOutput{
-			Action:   "deny",
 			Decision: "deny",
-			Message:  steerHint,
 			Reason:   steerHint,
 		}
 	}
@@ -148,7 +143,6 @@ func evaluateCommand(cmd string) (bool, string) {
 
 func allowPassThrough() PreToolUseOutput {
 	return PreToolUseOutput{
-		Action:   "allow",
 		Decision: "allow",
 	}
 }
@@ -156,9 +150,7 @@ func allowPassThrough() PreToolUseOutput {
 func failClosed(errMsg string) PreToolUseOutput {
 	msg := fmt.Sprintf("[SECURITY GATE FAULT] Fail-closed: %s", errMsg)
 	return PreToolUseOutput{
-		Action:   "deny",
 		Decision: "deny",
-		Message:  msg,
 		Reason:   msg,
 	}
 }

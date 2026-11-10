@@ -9,8 +9,8 @@ func TestProcessInputCommandGateAllow(t *testing.T) {
 	inputJSON := `{"toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}}}`
 	output := processInput(strings.NewReader(inputJSON))
 
-	if output.Action != "allow" || output.Decision != "allow" {
-		t.Fatalf("expected git status to be allowed, got action=%q decision=%q reason=%q", output.Action, output.Decision, output.Reason)
+	if output.Decision != "allow" {
+		t.Fatalf("expected decision to be 'allow', got decision=%q reason=%q", output.Decision, output.Reason)
 	}
 }
 
@@ -21,19 +21,20 @@ func TestProcessInputCommandGateBlockEnv(t *testing.T) {
 		`{"toolCall": {"name": "run_command", "args": {"CommandLine": "export -p"}}}`,
 		`{"toolCall": {"name": "run_command", "args": {"CommandLine": "cat .env"}}}`,
 		`{"toolCall": {"name": "run_command", "args": {"CommandLine": "echo $MY_SECRET_KEY"}}}`,
+		`{"toolCall": {"name": "run_command", "args": {"CommandLine": "echo ${MY_SECRET_KEY}"}}}`,
 	}
 
 	for _, tc := range testCases {
 		output := processInput(strings.NewReader(tc))
-		if output.Action != "deny" || output.Decision != "deny" {
-			t.Fatalf("expected blocked command for %s, got action=%q decision=%q", tc, output.Action, output.Decision)
+		if output.Decision != "deny" {
+			t.Fatalf("expected blocked command for %s, got decision=%q", tc, output.Decision)
 		}
 	}
 }
 
 func TestProcessInputCommandGateMalformed(t *testing.T) {
 	output := processInput(strings.NewReader(`{invalid-json`))
-	if output.Action != "deny" || output.Decision != "deny" {
-		t.Fatalf("expected malformed JSON to be denied, got action=%q", output.Action)
+	if output.Decision != "deny" {
+		t.Fatalf("expected malformed JSON to be denied, got decision=%q", output.Decision)
 	}
 }

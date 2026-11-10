@@ -40,7 +40,7 @@ Production-grade, resilient lifecycle hooks for the **Google Antigravity CLI (`a
    - Intercepts prompts, transcript context, and user inputs before serialization to the LLM.
    - Executes in-process DLP scanning using the **Betterleaks v2 engine** directly as a Go library.
    - Uses Byte-Pair Encoding (BPE `cl100k_base`) token frequency analysis rather than legacy Shannon entropy, eliminating false positives on benign code artifacts (commit SHAs, UUIDs, Base64 fixtures).
-   - Employs recursive unpacking (depth 3) to uncover secrets obfuscated via Base64, Hex, or Unicode escapes.
+   - Employs recursive unpacking (depth 1) and a 1MB payload ceiling to prevent DoS.
    - Guaranteed 100% offline: relies exclusively on `betterleaks/v2/scan`, which executes zero provider or network requests.
    - Fails closed on malformed input or execution faults with panic recovery.
    - When a leak is flagged, returns an explicit `deny` decision, `terminationBehavior: "terminate"`, and injects an `errorMessage` containing redacted diagnostic logs to stop model invocation.
@@ -50,8 +50,9 @@ Production-grade, resilient lifecycle hooks for the **Google Antigravity CLI (`a
    - Inspects `CommandLine` / `command` arguments against high-risk exfiltration patterns:
      - Global environment dumps (`printenv`, `env`, `export -p`, `declare -p`, `compgen -v`).
      - Access to sensitive secrets files (`.env`, `.env.*`, `credentials.json`, `id_rsa`, `.pem`, `.key`).
-     - Direct stdout printing of secret environment variables (`echo $AWS_SECRET_ACCESS_KEY`, etc.).
-   - Returns a structured steer-hint advising the agent to use authorized credential backends or request explicit user parameters.
+     - Direct stdout printing of secret environment variables (`echo $AWS_SECRET_ACCESS_KEY`, `${AWS_SECRET_ACCESS_KEY}`, etc.).
+   - Strictly conforms to Antigravity's ProtoJSON lifecycle schema.
+   - For complete threat modeling and defense-in-depth guidance, see [SECURITY_CONSIDERATIONS.md](SECURITY_CONSIDERATIONS.md).
 
 ---
 
