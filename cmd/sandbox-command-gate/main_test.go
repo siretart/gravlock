@@ -38,3 +38,19 @@ func TestProcessInputCommandGateMalformed(t *testing.T) {
 		t.Fatalf("expected malformed JSON to be denied, got decision=%q", output.Decision)
 	}
 }
+
+func TestSteerHintMuffled(t *testing.T) {
+	inputJSON := `{"toolCall": {"name": "run_command", "args": {"CommandLine": "cat .env"}}}`
+	output := processInput(strings.NewReader(inputJSON))
+
+	if output.Decision != "deny" {
+		t.Fatalf("expected decision to be 'deny', got: %q", output.Decision)
+	}
+	// Verify that specific matched filename or target command is not leaked in the reason
+	if strings.Contains(output.Reason, "cat .env") || strings.Contains(output.Reason, "Target Command:") {
+		t.Fatalf("expected steer hint not to leak target command or specific pattern, got: %s", output.Reason)
+	}
+	if !strings.Contains(output.Reason, "[SECURITY INTERCEPT - COMMAND GATE]") {
+		t.Fatalf("expected generic security policy steer hint, got: %s", output.Reason)
+	}
+}

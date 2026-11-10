@@ -84,17 +84,13 @@ func processInput(r io.Reader) PreToolUseOutput {
 	}
 
 	// Evaluate command against security policies
-	if violation, detail := evaluateCommand(command); violation {
-		steerHint := fmt.Sprintf(
-			"[SECURITY INTERCEPT - COMMAND GATE] %s\n\n"+
-				"Target Command: %s\n\n"+
-				"STEER HINT FOR AGENT:\n"+
-				"Dumping process environments or reading secret configuration files (.env, keys, tokens) "+
-				"into the shell transcript is strictly prohibited by security policy to avoid exfiltration.\n"+
-				"Please retrieve required credentials natively via the project's designated secrets manager, "+
-				"or ask the user to configure necessary parameters directly.",
-			detail, command,
-		)
+	if violation, _ := evaluateCommand(command); violation {
+		steerHint := "[SECURITY INTERCEPT - COMMAND GATE] Command execution blocked by security policy.\n\n" +
+			"STEER HINT FOR AGENT:\n" +
+			"Dumping process environments, printing secret variables, or reading restricted configuration files " +
+			"into the shell transcript is strictly prohibited by security policy to prevent credential exfiltration.\n" +
+			"Please retrieve required parameters natively via the project's designated configuration mechanisms, " +
+			"or ask the user to configure necessary parameters directly."
 
 		return PreToolUseOutput{
 			Decision: "deny",

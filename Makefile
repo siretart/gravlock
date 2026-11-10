@@ -18,10 +18,14 @@ install: build
 
 test:
 	go test ./...
-	@echo "Testing DLP clean input..."
-	@echo '{"prompt":"hello world"}' | go run ./cmd/dlp-transcript-guard | grep -q '"decision": "allow"'
+	@echo "Testing DLP clean input serialization (ProtoJSON compatibility)..."
+	@echo '{"prompt":"hello world"}' | go run ./cmd/dlp-transcript-guard | jq -e '. == {}' >/dev/null
+	@echo "Testing DLP secret input serialization..."
+	@echo '{"prompt":"ghp_0123456789abcdef0123456789abcdef012345"}' | go run ./cmd/dlp-transcript-guard | jq -e '.terminationBehavior == "terminate"' >/dev/null
 	@echo "Testing Command Gate clean input..."
-	@echo '{"toolCall":{"name":"run_command","args":{"CommandLine":"ls -la"}}}' | go run ./cmd/sandbox-command-gate | grep -q '"decision": "allow"'
+	@echo '{"toolCall":{"name":"run_command","args":{"CommandLine":"ls -la"}}}' | go run ./cmd/sandbox-command-gate | jq -e '.decision == "allow"' >/dev/null
+	@echo "Testing Command Gate block input..."
+	@echo '{"toolCall":{"name":"run_command","args":{"CommandLine":"cat .env"}}}' | go run ./cmd/sandbox-command-gate | jq -e '.decision == "deny"' >/dev/null
 	@echo "All tests passed."
 
 clean:

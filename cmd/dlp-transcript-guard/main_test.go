@@ -2,7 +2,10 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -97,5 +100,63 @@ func TestExtractText(t *testing.T) {
 		!strings.Contains(extracted, "last user input") ||
 		!strings.Contains(extracted, "nested message part") {
 		t.Fatalf("unexpected extracted text: %q", extracted)
+	}
+}
+
+func TestPreInvocationOutputJSONSerialization(t *testing.T) {
+	cleanOutput := allowPassThrough()
+	dataClean, err := json.Marshal(cleanOutput)
+	if err != nil {
+		t.Fatalf("failed to marshal clean output: %v", err)
+	}
+	// For ProtoJSON compatibility, decision and reason must be omitted
+	if strings.Contains(string(dataClean), "decision") || strings.Contains(string(dataClean), "reason") {
+		t.Fatalf("expected clean output JSON to omit decision/reason for ProtoJSON compatibility, got: %s", string(dataClean))
+	}
+	if string(dataClean) != "{}" {
+		t.Fatalf("expected clean output JSON to be '{}', got: %s", string(dataClean))
+	}
+
+	blockedOutput := failClosed("testing failure")
+	dataBlocked, err := json.Marshal(blockedOutput)
+	if err != nil {
+		t.Fatalf("failed to marshal blocked output: %v", err)
+	}
+	if strings.Contains(string(dataBlocked), "decision") || strings.Contains(string(dataBlocked), "reason") {
+		t.Fatalf("expected blocked output JSON to omit decision/reason for ProtoJSON compatibility, got: %s", string(dataBlocked))
+	}
+	if !strings.Contains(string(dataBlocked), "terminationBehavior") || !strings.Contains(string(dataBlocked), "injectSteps") {
+		t.Fatalf("expected blocked output JSON to include terminationBehavior and injectSteps, got: %s", string(dataBlocked))
+	}
+}
+
+func TestExtractTextPriorityAndPaddingResistance(t *testing.T) {
+	// Create a large dummy transcript file (1.5 MB)
+	tmpDir := t.TempDir()
+	largeTranscriptPath := filepath.Join(tmpDir, "transcript.txt")
+	padding := strings.Repeat("A", 1500000)
+	if err := os.WriteFile(largeTranscriptPath, []byte(padding), 0600); err != nil {
+		t.Fatalf("failed to write tmp file: %v", err)
+	}
+
+	// Active turn context has recent tool results and user prompt
+	input := &PreInvocationInput{
+		Prompt:         "active user prompt",
+		TranscriptPath: largeTranscriptPath,
+		RawPayload: map[string]interface{}{
+			"toolResults": "active tool result",
+		},
+	}
+
+	extracted := extractText(input)
+	// Active turn context must NOT be starved by huge disk transcript
+	if !strings.Contains(extracted, "active user prompt") {
+		t.Fatalf("expected active user prompt to be preserved despite large transcript file")
+	}
+	if !strings.Contains(extracted, "active tool result") {
+		t.Fatalf("expected active tool result to be preserved despite large transcript file")
+	}
+	if len(extracted) > maxScanTextBytes+100 {
+		t.Fatalf("extracted text exceeds maxScanTextBytes: %d", len(extracted))
 	}
 }

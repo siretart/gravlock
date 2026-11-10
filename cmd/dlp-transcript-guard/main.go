@@ -41,8 +41,8 @@ type HookInjectedStep struct {
 // PreInvocationOutput models the response payload compatible with Antigravity's
 // ProtoJSON lifecycle engine.
 type PreInvocationOutput struct {
-	Decision            string             `json:"decision"`
-	Reason              string             `json:"reason,omitempty"`
+	Decision            string             `json:"-"`
+	Reason              string             `json:"-"`
 	TerminationBehavior string             `json:"terminationBehavior,omitempty"`
 	InjectSteps         []HookInjectedStep `json:"injectSteps,omitempty"`
 }
@@ -76,7 +76,7 @@ func main() {
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(output); err != nil {
-		fmt.Printf(`{"decision":"deny","reason":"Failed to encode response: %v","terminationBehavior":"terminate"}`+"\n", err)
+		fmt.Printf(`{"terminationBehavior":"terminate","injectSteps":[{"errorMessage":{"userMessage":"Failed to encode response: %v"}}]}`+"\n", err)
 		os.Exit(1)
 	}
 }
@@ -140,43 +140,56 @@ func processInput(r io.Reader) PreInvocationOutput {
 const maxScanTextBytes = 1 * 1024 * 1024
 
 func extractText(input *PreInvocationInput) string {
-	var sb strings.Builder
+	var currentTurn strings.Builder
 
-	if input.Prompt != "" {
-		sb.WriteString(input.Prompt)
-		sb.WriteString("\n")
-	}
-	if input.TranscriptText != "" {
-		sb.WriteString(input.TranscriptText)
-		sb.WriteString("\n")
-	}
+	// 1. Prioritize immediate, active context from current turn
 	if input.LastUserInput != "" {
-		sb.WriteString(input.LastUserInput)
-		sb.WriteString("\n")
+		currentTurn.WriteString(input.LastUserInput)
+		currentTurn.WriteString("\n")
+	}
+	if input.Prompt != "" {
+		currentTurn.WriteString(input.Prompt)
+		currentTurn.WriteString("\n")
+	}
+	// Extract nested tool results and message parts from raw payload
+	if input.RawPayload != nil {
+		collectStringsFromJSON(input.RawPayload, &currentTurn, maxScanTextBytes)
 	}
 
-	// If transcriptPath is provided on disk, read up to maxScanTextBytes
-	if input.TranscriptPath != "" {
-		if data, err := os.ReadFile(input.TranscriptPath); err == nil {
-			if len(data) > maxScanTextBytes {
-				sb.Write(data[len(data)-maxScanTextBytes:]) // Inspect recent window
+	currentText := currentTurn.String()
+	// If current turn alone exceeds budget, combine head and tail to defeat both front- and back-padding evasions
+	if len(currentText) >= maxScanTextBytes {
+		half := maxScanTextBytes / 2
+		return currentText[:half] + "\n" + currentText[len(currentText)-half:]
+	}
+
+	remainingBudget := maxScanTextBytes - len(currentText)
+	var history strings.Builder
+
+	// 2. Append in-memory transcript text if budget remains
+	if input.TranscriptText != "" && remainingBudget > 0 {
+		txt := input.TranscriptText
+		if len(txt) > remainingBudget {
+			txt = txt[len(txt)-remainingBudget:]
+		}
+		history.WriteString(txt)
+		history.WriteString("\n")
+		remainingBudget = maxScanTextBytes - (len(currentText) + history.Len())
+	}
+
+	// 3. Append disk transcript history if budget still remains
+	if input.TranscriptPath != "" && remainingBudget > 0 {
+		if data, err := os.ReadFile(input.TranscriptPath); err == nil && len(data) > 0 {
+			if len(data) > remainingBudget {
+				history.Write(data[len(data)-remainingBudget:])
 			} else {
-				sb.Write(data)
+				history.Write(data)
 			}
-			sb.WriteString("\n")
+			history.WriteString("\n")
 		}
 	}
 
-	// Recursively collect strings from raw payload (e.g. messages, parts, toolResults)
-	if input.RawPayload != nil {
-		collectStringsFromJSON(input.RawPayload, &sb, maxScanTextBytes)
-	}
-
-	result := sb.String()
-	if len(result) > maxScanTextBytes {
-		return result[:maxScanTextBytes]
-	}
-	return result
+	return currentText + history.String()
 }
 
 func collectStringsFromJSON(v interface{}, sb *strings.Builder, maxBytes int) {
