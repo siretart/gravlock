@@ -1,4 +1,4 @@
-module gravlock
+module github.com/siretart/gravlock
 
 go 1.26.0
 

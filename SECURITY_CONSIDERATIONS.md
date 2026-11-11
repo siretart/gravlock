@@ -7,7 +7,7 @@ GravLock is a set of security guardrails for **Google Antigravity CLI (`agy`)**.
 1. **`dlp-transcript-guard` (Prompt & Transcript Scanner):** Checks your chat prompts and conversation history before they are sent to the AI model. It uses the Betterleaks engine to spot and block leaked secrets (API keys, tokens, passwords).
 2. **`sandbox-command-gate` (Command Inspector):** Looks at shell commands before the agent runs them, flagging common exfiltration patterns like dumping environment variables or reading `.env` files.
 
-This document explains in clear, plain language how these tools protect you, what they can and cannot do on their own, and how combining them with an OS sandbox like **`flar`** creates a complete, production-grade security setup.
+This document explains in clear, plain language how these tools protect you, what they can and cannot do on their own, and how combining them with an OS sandbox like **`flar`** creates a more complete, defense-in-depth security setup.
 
 ---
 
@@ -59,7 +59,7 @@ A perfect partner for GravLock is **`flar` ([Fast Light Agent Restrictor](https:
 | **Tool output contains a private certificate** | ✅ **Blocked** (scans nested history) | ❌ Sent to LLM | ✅ **Blocked** (DLP protection) |
 | **Agent runs `cat ~/.ssh/id_rsa`** | ⚠️ Partial (catches common patterns) | ✅ **Blocked** (file is invisible) | ✅ **Blocked** (Double protection) |
 | **Agent reads in-repo `.env` or credentials** | ✅ **Blocked** (AST / tool gate) | ⚠️ Accessible (inside workspace) | ✅ **Blocked** (VFS Masking via `flar-mask.sh` + Gate) |
-| **Agent runs `python3 -c "open('~/.ssh/id_rsa')"`** | ❌ Bypassed (regex doesn't see python) | ✅ **Blocked** (kernel denies access) | ✅ **Blocked** (Kernel boundary) |
+| **Agent runs `python3 -c "open('~/.ssh/id_rsa')"`** | ⚠️ Partial (AST walker catches `-c` scripts referencing known sensitive paths; paths outside the workspace such as `~/.ssh` remain fully blocked by `flar`) | ✅ **Blocked** (kernel denies access) | ✅ **Blocked** (Kernel boundary) |
 | **Agent tries to send data over the network (`curl`)** | ❌ Not inspected | ✅ **Blocked** (network isolated) | ✅ **Blocked** (Network sandbox) |
 | **Agent experience when blocked** | ⚠️ Might prompt agent to try workarounds | ❌ Generic `Permission Denied` error | ✅ **Clear steer hints + Hard OS boundary** |
 

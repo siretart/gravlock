@@ -1,6 +1,8 @@
 # GravLock: Antigravity CLI Security Lifecycle Hooks
 
-Production-grade, resilient lifecycle hooks for the **Google Antigravity CLI (`agy`)** runtime architecture to prevent secrets, high-entropy tokens, and credential data from being exfiltrated or leaked during agent sessions.
+Resilient lifecycle hooks for the **Google Antigravity CLI (`agy`)** runtime architecture to prevent secrets, high-entropy tokens, and credential data from being exfiltrated or leaked during agent sessions.
+
+> **Note:** This project is young and evolving — feedback, bug reports, and contributions are very welcome.
 
 ---
 
@@ -74,10 +76,15 @@ Production-grade, resilient lifecycle hooks for the **Google Antigravity CLI (`a
    - The hook binary links `github.com/betterleaks/betterleaks/v2/scan` and `github.com/betterleaks/betterleaks/v2/config`.
    - Rules are loaded from embedded defaults (`config.Default()`) with precompiled regular expressions (`scan.WithPrecompile()`).
    - The scanner is initialized once per hook lifecycle (`sync.Once`) and shared safely across calls.
+   - The embedded Betterleaks v2 dependency is currently pinned to a release candidate (`v2.0.0-rc.7`). It will be updated to a stable release when available.
 2. **Crash Domain & Panic Recovery**:
    - Any unanticipated panic inside the regex or tokenization engine is caught via `defer ... recover()` and converted into an explicit fail-closed denial.
+   - Both `dlp-transcript-guard` and `sandbox-command-gate` implement top-level panic recovery, so a crash in either hook produces a `deny` response rather than an unhandled exit.
 3. **Redaction & Log Hygiene**:
    - Before emitting findings in diagnostic error messages, matches are redacted (`finding.Redact(80)`) so raw secrets are never echoed back into session transcripts.
+4. **Turn-Scoped vs. Session-Scoped Denial**:
+   - When `dlp-transcript-guard` detects a secret leak, it blocks only the **current turn** by injecting an error step — the conversation session continues. This allows the user to recover without losing context.
+   - Only infrastructure failures (malformed input, hook crashes) trigger `terminationBehavior: "terminate"`, which ends the session. This distinction is intentional.
 
 ---
 
@@ -92,10 +99,15 @@ Production-grade, resilient lifecycle hooks for the **Google Antigravity CLI (`a
 │   └── sandbox-command-gate/
 │       ├── main.go               # High-performance compiled Go Command Gate (<2ms)
 │       └── main_test.go          # Command gate unit tests
+├── scripts/
+│   └── flar-mask.sh              # Kernel VFS-level in-workspace secret masking helper
+├── tests/
+│   └── test_flar_mask.sh         # Integration tests for flar-mask.sh
 ├── hooks.json                    # Hook definition template
 ├── Makefile                      # Build, test, and installation automation
 ├── go.mod                        # Go module configuration
 ├── go.sum                        # Cryptographic checksums
+├── SECURITY_CONSIDERATIONS.md   # Threat model, design trade-offs, and integration guide
 └── README.md
 ```
 
@@ -155,6 +167,26 @@ The global hooks configuration is registered in `~/.gemini/config/hooks.json`:
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/sandbox-command-gate",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/sandbox-command-gate",
+            "timeout": 5
+          }
+        ]
       }
     ]
   }
@@ -188,34 +220,38 @@ All tests passed.
 ```bash
 # Clean input (passes through)
 echo '{"prompt":"hello world"}' | ~/.local/bin/dlp-transcript-guard
-# Returns: {"action": "allow", "decision": "allow"}
+# Returns: {}
 
 # Developer artifacts (UUIDs, commit SHAs - passes through without false positives)
 echo '{"prompt":"Fixed issue 123e4567-e89b-12d3-a456-426614174000 in commit 4b825dc642cb6eb9a060e54bf8d69288fbee4904"}' | ~/.local/bin/dlp-transcript-guard
-# Returns: {"action": "allow", "decision": "allow"}
+# Returns: {}
 
-# Token leak attempt (blocked with redacted logs)
-echo '{"prompt":"My token is ghp_0123456789abcdef0123456789abcdef012345"}' | ~/.local/bin/dlp-transcript-guard
-# Returns: {"action": "deny", "decision": "deny", "terminationBehavior": "terminate", ...}
+# Token leak attempt (blocked; injects error step into session but does not terminate the conversation)
+echo '{"prompt":"Token: ghp_vK8mN2xL9pQ3rT6wY1zB4cE7fH0jS5uA8dF9"}' | ~/.local/bin/dlp-transcript-guard
+# Returns: {"injectSteps": [...]}
 
 # Base64-obfuscated token (caught by recursive decoding)
 echo '{"prompt":"Config blob: Z2hwXzAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1"}' | ~/.local/bin/dlp-transcript-guard
-# Returns: {"action": "deny", "decision": "deny", "terminationBehavior": "terminate", ...}
+# Returns: {"injectSteps": [...]}
 ```
 
 #### Testing Command Gate Interception:
 ```bash
 # Safe command (passes through)
 echo '{"toolCall":{"name":"run_command","args":{"CommandLine":"npm test"}}}' | ~/.local/bin/sandbox-command-gate
-# Returns: {"action": "allow", "decision": "allow"}
+# Returns: {"decision": "allow"}
 
 # Blocked environment dump
 echo '{"toolCall":{"name":"run_command","args":{"CommandLine":"printenv"}}}' | ~/.local/bin/sandbox-command-gate
-# Returns: {"action": "deny", "decision": "deny", "message": "[SECURITY INTERCEPT...]"}
+# Returns: {"decision": "deny", "reason": "[SECURITY INTERCEPT...]"}
 
 # Blocked secret file access
 echo '{"toolCall":{"name":"run_command","args":{"CommandLine":"cat .env"}}}' | ~/.local/bin/sandbox-command-gate
-# Returns: {"action": "deny", "decision": "deny", "message": "[SECURITY INTERCEPT...]"}
+# Returns: {"decision": "deny", "reason": "[SECURITY INTERCEPT...]"}
+
+# Blocked sensitive file read via read_file tool
+echo '{"toolCall":{"name":"read_file","args":{"Path":".env"}}}' | ~/.local/bin/sandbox-command-gate
+# Returns: {"decision": "deny", "reason": "[SECURITY INTERCEPT...]"}
 ```
 
 ---

@@ -69,7 +69,15 @@ func main() {
 	}
 }
 
-func processInput(r io.Reader) PreToolUseOutput {
+func processInput(r io.Reader) (output PreToolUseOutput) {
+	// Fail-closed panic recovery: any unexpected panic in the AST parser or
+	// walker surfaces as an explicit deny rather than crashing the hook process.
+	defer func() {
+		if r := recover(); r != nil {
+			output = failClosed(fmt.Sprintf("Unexpected panic in command gate: %v", r))
+		}
+	}()
+
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return failClosed(fmt.Sprintf("Failed to read stdin: %v", err))

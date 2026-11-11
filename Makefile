@@ -21,7 +21,7 @@ test:
 	@echo "Testing DLP clean input serialization (ProtoJSON compatibility)..."
 	@echo '{"prompt":"hello world"}' | go run ./cmd/dlp-transcript-guard | jq -e '. == {}' >/dev/null
 	@echo "Testing DLP secret input serialization..."
-	@echo '{"prompt":"ghp_0123456789abcdef0123456789abcdef012345"}' | go run ./cmd/dlp-transcript-guard | jq -e '.injectSteps | length > 0' >/dev/null
+	@echo '{"prompt":"Token: ghp_vK8mN2xL9pQ3rT6wY1zB4cE7fH0jS5uA8dF9"}' | go run ./cmd/dlp-transcript-guard | jq -e '.injectSteps | length > 0' >/dev/null
 	@echo "Testing Command Gate clean input..."
 	@echo '{"toolCall":{"name":"run_command","args":{"CommandLine":"ls -la"}}}' | go run ./cmd/sandbox-command-gate | jq -e '.decision == "allow"' >/dev/null
 	@echo "Testing Command Gate block input..."
