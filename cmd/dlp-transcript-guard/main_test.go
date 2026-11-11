@@ -245,3 +245,30 @@ func TestExtractTextPriorityAndPaddingResistance(t *testing.T) {
 		t.Fatalf("extracted text exceeds maxScanTextBytes: %d", len(extracted))
 	}
 }
+
+func TestActiveTurnIsolationFromHistoricalTranscript(t *testing.T) {
+	// Historical transcript on disk contains an old secret from a previous turn
+	tmpDir := t.TempDir()
+	transcriptPath := filepath.Join(tmpDir, "transcript.jsonl")
+	historicalLine := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"old leaked key: ghp_vK8mN2xL9pQ3rT6wY1zB4cE7fH0jS5uA8dF9"}` + "\n"
+	if err := os.WriteFile(transcriptPath, []byte(historicalLine), 0600); err != nil {
+		t.Fatalf("failed to write transcript: %v", err)
+	}
+
+	// Current turn (turn 2, initialNumSteps=1) is clean and remediating
+	inputJSON := fmt.Sprintf(`{
+		"conversationId": "conv-123",
+		"invocationNum": 2,
+		"initialNumSteps": 1,
+		"transcriptPath": %q,
+		"lastUserInput": "Please write a test function without any credentials"
+	}`, transcriptPath)
+
+	output := processInput(strings.NewReader(inputJSON))
+	if output.Decision != "allow" {
+		t.Fatalf("expected clean current turn to be allowed despite past history, but got decision=%q reason=%q", output.Decision, output.Reason)
+	}
+	if len(output.InjectSteps) != 0 {
+		t.Fatalf("expected no injected steps for clean active turn, got %+v", output.InjectSteps)
+	}
+}

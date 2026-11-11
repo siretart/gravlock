@@ -168,8 +168,8 @@ func extractText(input *PreInvocationInput) string {
 	remainingBudget := maxScanTextBytes - len(currentText)
 	var history strings.Builder
 
-	// 2. Append in-memory transcript text if budget remains
-	if input.TranscriptText != "" && remainingBudget > 0 {
+	// 2. Append in-memory transcript text if budget remains (for initial turn)
+	if input.InitialNumSteps == 0 && input.TranscriptText != "" && remainingBudget > 0 {
 		txt := input.TranscriptText
 		if len(txt) > remainingBudget {
 			txt = txt[len(txt)-remainingBudget:]
@@ -179,19 +179,90 @@ func extractText(input *PreInvocationInput) string {
 		remainingBudget = maxScanTextBytes - (len(currentText) + history.Len())
 	}
 
-	// 3. Append disk transcript history if budget still remains
+	// 3. Append disk transcript steps for the active turn (step_index >= initialNumSteps)
+	// to prevent historical secrets from poisoning future turns.
 	if input.TranscriptPath != "" && remainingBudget > 0 {
-		if data, err := os.ReadFile(input.TranscriptPath); err == nil && len(data) > 0 {
-			if len(data) > remainingBudget {
-				history.Write(data[len(data)-remainingBudget:])
-			} else {
-				history.Write(data)
-			}
-			history.WriteString("\n")
-		}
+		extractNewStepsFromTranscript(input.TranscriptPath, input.InitialNumSteps, &history, remainingBudget)
 	}
 
-	return currentText + history.String()
+	full := currentText + history.String()
+	if len(full) > maxScanTextBytes {
+		return full[:maxScanTextBytes]
+	}
+	return full
+}
+
+type transcriptStep struct {
+	StepIndex int             `json:"step_index"`
+	Content   string          `json:"content"`
+	Error     string          `json:"error"`
+	ToolCalls json.RawMessage `json:"tool_calls"`
+}
+
+func extractNewStepsFromTranscript(path string, initialNumSteps int, sb *strings.Builder, maxBytes int) {
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return
+	}
+
+	lines := bytes.Split(data, []byte("\n"))
+	for lineIdx, line := range lines {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+
+		if sb.Len() >= maxBytes {
+			break
+		}
+
+		var step transcriptStep
+		if err := json.Unmarshal(line, &step); err == nil {
+			if initialNumSteps > 0 && step.StepIndex < initialNumSteps {
+				continue
+			}
+			if step.Content != "" {
+				appendStringBounded(sb, step.Content+"\n", maxBytes)
+			}
+			if step.Error != "" {
+				appendStringBounded(sb, step.Error+"\n", maxBytes)
+			}
+			if len(step.ToolCalls) > 0 {
+				appendBounded(sb, append(step.ToolCalls, '\n'), maxBytes)
+			}
+		} else {
+			if initialNumSteps > 0 && lineIdx < initialNumSteps {
+				continue
+			}
+			appendBounded(sb, append(line, '\n'), maxBytes)
+		}
+	}
+}
+
+func appendBounded(sb *strings.Builder, data []byte, maxBytes int) bool {
+	remaining := maxBytes - sb.Len()
+	if remaining <= 0 {
+		return false
+	}
+	if len(data) > remaining {
+		sb.Write(data[:remaining])
+		return false
+	}
+	sb.Write(data)
+	return true
+}
+
+func appendStringBounded(sb *strings.Builder, s string, maxBytes int) bool {
+	remaining := maxBytes - sb.Len()
+	if remaining <= 0 {
+		return false
+	}
+	if len(s) > remaining {
+		sb.WriteString(s[:remaining])
+		return false
+	}
+	sb.WriteString(s)
+	return true
 }
 
 func collectStringsFromJSON(v interface{}, sb *strings.Builder, maxBytes int) {
