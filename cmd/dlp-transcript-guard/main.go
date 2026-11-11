@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"sync"
 
 	"github.com/betterleaks/betterleaks/v2/config"
+	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/scan"
 )
 
@@ -242,15 +244,166 @@ func runScan(text string) (leakDetected bool, diagnosticLog string, scanErr erro
 		return false, "", nil
 	}
 
+	var validFindings []report.Finding
+	for _, f := range findings {
+		val := f.Match.Value
+		if val == "" {
+			val = f.Match.Full
+		}
+		if isMockOrDummySecret(val) {
+			continue
+		}
+		validFindings = append(validFindings, f)
+	}
+
+	if len(validFindings) == 0 {
+		return false, "", nil
+	}
+
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Found %d potential secret leak(s):\n", len(findings)))
-	for i, f := range findings {
+	sb.WriteString(fmt.Sprintf("Found %d potential secret leak(s):\n", len(validFindings)))
+	for i, f := range validFindings {
 		f.Redact(80)
 		sb.WriteString(fmt.Sprintf("\n[%d] Rule: %s (%s)\n    Confidence: %s\n    Value: %s\n    Match: %s\n    Line: %d\n",
 			i+1, f.RuleID, f.Description, f.Confidence, f.Match.Value, f.Match.Full, f.Location.StartLine))
 	}
 
 	return true, strings.TrimSpace(sb.String()), nil
+}
+
+// isMockOrDummySecret evaluates whether a detected secret string is an obvious mock, dummy,
+// test fixture, or low-entropy placeholder that should not trigger a security violation.
+func isMockOrDummySecret(secret string) bool {
+	s := strings.TrimSpace(secret)
+	if s == "" {
+		return true
+	}
+
+	lower := strings.ToLower(s)
+
+	// 1. Check for common mock / placeholder keywords
+	mockKeywords := []string{
+		"example",
+		"dummy",
+		"sample",
+		"placeholder",
+		"fake",
+		"mock",
+		"testtoken",
+		"test_token",
+	}
+	for _, kw := range mockKeywords {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+
+	// Strip known vendor prefixes to inspect entropy and patterns of the actual payload
+	payload := s
+	if idx := strings.Index(s, "_"); idx != -1 && idx < 6 {
+		payload = s[idx+1:]
+	}
+
+	if len(payload) == 0 {
+		return true
+	}
+
+	// 2. Check for single repeated character (e.g. 0000000..., aaaaaaa...)
+	allSame := true
+	firstChar := payload[0]
+	for i := 1; i < len(payload); i++ {
+		if payload[i] != firstChar {
+			allSame = false
+			break
+		}
+	}
+	if allSame {
+		return true
+	}
+
+	// 3. Check for repeating sub-patterns / periodic sequences (e.g., "0123456789abcdef" repeating)
+	if isPeriodic(payload) {
+		return true
+	}
+
+	// 4. Check for sequential runs of characters (ascending or descending)
+	if hasLongSequentialRun(payload, 8) {
+		return true
+	}
+
+	// 5. Check Shannon entropy
+	if len(payload) >= 16 && calculateShannonEntropy(payload) < 2.8 {
+		return true
+	}
+
+	return false
+}
+
+func isPeriodic(s string) bool {
+	n := len(s)
+	if n < 4 {
+		return false
+	}
+	// Check if s starts with a repeating pattern of length k (1 <= k <= n/2)
+	for k := 1; k <= n/2; k++ {
+		pattern := s[:k]
+		repeats := true
+		for i := 0; i < n; i++ {
+			if s[i] != pattern[i%k] {
+				repeats = false
+				break
+			}
+		}
+		if repeats {
+			return true
+		}
+	}
+	return false
+}
+
+func hasLongSequentialRun(s string, minLen int) bool {
+	if len(s) < minLen {
+		return false
+	}
+	ascCount := 1
+	descCount := 1
+	for i := 1; i < len(s); i++ {
+		if s[i] == s[i-1]+1 {
+			ascCount++
+			if ascCount >= minLen {
+				return true
+			}
+		} else {
+			ascCount = 1
+		}
+
+		if s[i]+1 == s[i-1] {
+			descCount++
+			if descCount >= minLen {
+				return true
+			}
+		} else {
+			descCount = 1
+		}
+	}
+	return false
+}
+
+func calculateShannonEntropy(s string) float64 {
+	if len(s) == 0 {
+		return 0
+	}
+	freq := make(map[rune]float64)
+	for _, r := range s {
+		freq[r]++
+	}
+	var entropy float64
+	length := float64(len(s))
+	for _, count := range freq {
+		p := count / length
+		entropy -= p * math.Log2(p)
+	}
+	return entropy
 }
 
 func allowPassThrough() PreInvocationOutput {

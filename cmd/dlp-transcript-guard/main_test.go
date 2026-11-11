@@ -37,8 +37,8 @@ func TestProcessInputMalformedJSON(t *testing.T) {
 }
 
 func TestProcessInputSecretDetection(t *testing.T) {
-	// GitHub Personal Access Token pattern detected by default rules
-	secretInput := `{"prompt": "My secret token is ghp_0123456789abcdef0123456789abcdef012345 for repo access"}`
+	// GitHub Personal Access Token pattern detected by default rules (high-entropy real secret)
+	secretInput := `{"prompt": "My secret token is ghp_vK8mN2xL9pQ3rT6wY1zB4cE7fH0jS5uA8dF9 for repo access"}`
 	output := processInput(strings.NewReader(secretInput))
 
 	if output.Decision != "deny" {
@@ -62,11 +62,11 @@ func TestProcessInputTurnScopedRedaction(t *testing.T) {
 	}{
 		{
 			name:  "secret in prompt",
-			input: `{"prompt": "Token: ghp_0123456789abcdef0123456789abcdef012345"}`,
+			input: `{"prompt": "Token: ghp_vK8mN2xL9pQ3rT6wY1zB4cE7fH0jS5uA8dF9"}`,
 		},
 		{
 			name:  "secret in lastUserInput",
-			input: `{"lastUserInput": "Token: ghp_0123456789abcdef0123456789abcdef012345"}`,
+			input: `{"lastUserInput": "Token: ghp_vK8mN2xL9pQ3rT6wY1zB4cE7fH0jS5uA8dF9"}`,
 		},
 	}
 
@@ -89,6 +89,51 @@ func TestProcessInputTurnScopedRedaction(t *testing.T) {
 	}
 }
 
+func TestProcessInputMockTokensNotFlagged(t *testing.T) {
+	mockTokens := []struct {
+		name  string
+		token string
+	}{
+		{
+			name:  "sequential hex dummy token from test suite",
+			token: "ghp_0123456789abcdef0123456789abcdef012345",
+		},
+		{
+			name:  "all zeros placeholder",
+			token: "ghp_000000000000000000000000000000000000",
+		},
+		{
+			name:  "example keyword token",
+			token: "ghp_EXAMPLETOKEN01234567890123456789012",
+		},
+		{
+			name:  "dummy keyword token",
+			token: "ghp_DUMMYTOKEN0123456789012345678901234",
+		},
+		{
+			name:  "test keyword token",
+			token: "ghp_TESTTOKEN01234567890123456789012345",
+		},
+		{
+			name:  "alphabetical sequential token",
+			token: "ghp_abcdefghijklmnopqrstuvwxyz1234567890",
+		},
+	}
+
+	for _, tc := range mockTokens {
+		t.Run(tc.name, func(t *testing.T) {
+			input := fmt.Sprintf(`{"prompt": "Example mock token: %s"}`, tc.token)
+			output := processInput(strings.NewReader(input))
+			if output.Decision != "allow" {
+				t.Fatalf("expected mock/dummy token %s to be allowed, got decision=%q reason=%q", tc.token, output.Decision, output.Reason)
+			}
+			if len(output.InjectSteps) != 0 {
+				t.Fatalf("expected no injected steps for mock token, got %+v", output.InjectSteps)
+			}
+		})
+	}
+}
+
 func TestProcessInputBenignUUIDAndGitCommitNotFlagged(t *testing.T) {
 	// Common developer artifacts: UUIDs, git commit SHAs, and hex digests should not be false-flagged
 	benignInput := `{"prompt": "Fixed bug in commit 4b825dc642cb6eb9a060e54bf8d69288fbee4904 referencing issue 123e4567-e89b-12d3-a456-426614174000"}`
@@ -101,7 +146,7 @@ func TestProcessInputBenignUUIDAndGitCommitNotFlagged(t *testing.T) {
 
 func TestProcessInputBase64EncodedSecret(t *testing.T) {
 	// Betterleaks v2 automatically recursively decodes Base64 payloads
-	rawToken := "ghp_0123456789abcdef0123456789abcdef012345"
+	rawToken := "ghp_vK8mN2xL9pQ3rT6wY1zB4cE7fH0jS5uA8dF9"
 	encodedToken := base64.StdEncoding.EncodeToString([]byte(rawToken))
 	payload := fmt.Sprintf(`{"prompt": "Config blob: %s"}`, encodedToken)
 
