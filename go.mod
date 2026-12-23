@@ -3,7 +3,7 @@ module github.com/siretart/gravlock
 go 1.26.0
 
 require (
-	github.com/betterleaks/betterleaks/v2 v2.0.0-rc.21
+	github.com/betterleaks/betterleaks/v2 v2.0.3
 	mvdan.cc/sh/v3 v3.15.0
 )
 
