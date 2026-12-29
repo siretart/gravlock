@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/siretart/gravlock/internal/secretscan"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -43,7 +44,20 @@ var (
 	rawEnvRegex = regexp.MustCompile(`(?i)(?:^|[|;&` + "`" + `]\s*)(?:/usr/bin/|/bin/)?(?:printenv|env\s*$|env\s*\|\s*|export\s+-p|declare\s+-p|compgen\s+-v)`)
 
 	// Matches attempts to read or inspect secrets / .env files (fallback for non-POSIX syntax)
-	secretFileRegex = regexp.MustCompile(`(?i)(?:cat|less|more|head|tail|grep|awk|sed|source|\.)\s+[^|;&` + "`" + `]*(\.env(?:\.[a-zA-Z0-9_-]+)*|credentials(?:\.json|\.yaml|\.xml)?|id_rsa|id_ed25519|\.pem|\.key)`)
+	secretFileRegex = regexp.MustCompile(`(?i)(?:cat|less|more|head|tail|grep|awk|sed|source|\.)\s+[^|;&` + "`" + `]*(\.env(?:\.[a-zA-Z0-9_-]+)*|[a-z0-9_.-]*credentials[a-z0-9_-]*(?:(?:\.[a-z0-9_-]+)*\.(?:json|yaml|yml|xml|toml|ini|conf))?(?:$|\s|[|;&'"])|id_rsa|id_ed25519|\.pem|\.key)`)
+
+	// Matches credential data/config files inside inline script arguments
+	credentialScriptRegex = regexp.MustCompile(`(?i)[a-z0-9_.-]*credentials[a-z0-9_-]*(?:(?:\.[a-z0-9_-]+)*\.(?:json|yaml|yml|xml|toml|ini|conf))?(?:$|\s|['"\\),;])`)
+
+	credentialDataExtensions = map[string]bool{
+		".json": true,
+		".yaml": true,
+		".yml":  true,
+		".xml":  true,
+		".toml": true,
+		".ini":  true,
+		".conf": true,
+	}
 
 	// Matches direct echoes of secret environment variables (fallback for non-POSIX syntax)
 	secretVarRegex = regexp.MustCompile(`(?i)\becho\s+.*(?:\$\{?[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|AUTH|CREDENTIAL|PRIVATE)[A-Z0-9_]*\}?)`)
@@ -105,7 +119,19 @@ func processInput(r io.Reader) (output PreToolUseOutput) {
 		if violation, _ := evaluateCommand(command); violation {
 			return denyWithSteerHint()
 		}
-	case "read_file", "edit_file":
+	case "read_file":
+		path := extractPath(input.ToolCall.Args)
+		if isSensitivePath(path) {
+			return denyWithSteerHint()
+		}
+		leakDetected, err := secretscan.ScanFile(path, input.WorkspacePaths, 1*1024*1024)
+		if err != nil {
+			return failClosed(fmt.Sprintf("Content scan failed: %v", err))
+		}
+		if leakDetected {
+			return denyWithSteerHint()
+		}
+	case "edit_file":
 		path := extractPath(input.ToolCall.Args)
 		if isSensitivePath(path) {
 			return denyWithSteerHint()
@@ -144,6 +170,14 @@ func extractPath(args map[string]interface{}) string {
 	return ""
 }
 
+func isCredentialDataFilename(baseLower string) bool {
+	if !strings.Contains(baseLower, "credentials") {
+		return false
+	}
+	ext := filepath.Ext(baseLower)
+	return ext == "" || credentialDataExtensions[ext]
+}
+
 func isSensitivePath(p string) bool {
 	p = strings.TrimSpace(p)
 	p = strings.Trim(p, `"'`)
@@ -158,7 +192,7 @@ func isSensitivePath(p string) bool {
 	if baseLower == ".env" || strings.HasPrefix(baseLower, ".env.") {
 		return true
 	}
-	if strings.Contains(baseLower, "credentials") {
+	if isCredentialDataFilename(baseLower) {
 		return true
 	}
 	if strings.HasPrefix(baseLower, "id_rsa") || strings.HasPrefix(baseLower, "id_ed25519") {
@@ -219,7 +253,7 @@ func containsSensitiveScriptPattern(script string) bool {
 	if strings.Contains(lower, "id_rsa") || strings.Contains(lower, "id_ed25519") {
 		return true
 	}
-	if strings.Contains(lower, "credentials") {
+	if credentialScriptRegex.MatchString(lower) {
 		return true
 	}
 	if strings.Contains(lower, "proc/") && strings.Contains(lower, "environ") {
