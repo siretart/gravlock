@@ -38,7 +38,10 @@ A text-matching tool like `sandbox-command-gate` is great as a "speed bump" for 
 When GravLock rejects a command with a detailed explanation (e.g., *"Access to .env blocked by rule"*), an autonomous AI agent working under a prompt injection attack can read that error and think: *"Okay, `cat` was blocked. Let me try `base64` or Python instead."* To reduce this risk, GravLock keeps steer hints general rather than detailing the exact text pattern that was tripped.
 
 ### C. Performance vs. Cold Starts
-Antigravity launches hook tools as quick, separate processes for each turn. GravLock optimizes scanner initialization and limits recursive decoding and scan sizes to 1 MB to keep responses fast and prevent runaway memory usage.
+Antigravity launches hook tools as quick, separate processes for each turn. GravLock optimizes scanner initialization, limits recursive decoding and transcript scans to 1 MB, and streams files in 1 MB chunks (with a 4 MiB cap on unclosed multiline blocks) to keep responses fast and prevent runaway memory usage.
+
+### D. Inline Suppression Markers (`betterleaks:allow` / `gitleaks:allow`)
+GravLock is designed to prevent accidental secret exfiltration in repositories you own; untrusted external files require separate review and sandboxing. Both `dlp-transcript-guard` and `sandbox-command-gate` (`read_file` content scanning) intentionally honor Betterleaks' default inline allow markers (`betterleaks:allow` and `gitleaks:allow`) so repositories can keep intentional test fixtures and examples readable without disabling the scanner globally.
 
 ---
 
